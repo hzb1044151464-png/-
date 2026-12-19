@@ -1,0 +1,4 @@
+interface:
+  display_name: "晴序 UI"
+  short_description: "为桌面和网页应用实现晴序风格的圆角布局、一体化顶栏与水滴动效"
+  default_prompt: "请用 $qingxu-ui 实现这个应用的界面和交互动效。"
