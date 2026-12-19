@@ -100,7 +100,7 @@ partial class Desk {
         badge.Height=badge.Width=42;badge.HorizontalAlignment=H.Left;
         var text=Stack();Add(text,Text(c.Label,14,ink,true));Add(text,Text(Summary(c),12,muted),4);
         text.VerticalAlignment=V.Center;
-        var copy=Btn(Row(badge,text,54),()=>RunClip(v,c),"Transparent",6,6);
+        var copy=Btn(Row(badge,text,54),()=>RunClip(v,c),"Transparent",6,6,liftOnly:!v.Compact);
         copy.ToolTip=new ToolTip{Content=Text("预览"),Background=B("#F8FBF2"),BorderBrush=B(line),Padding=T(14,12)};
         copy.ToolTipOpening+=delegate{((ToolTip)copy.ToolTip).Content=ClipTipView(c);};
         copy.ToolTipClosing+=delegate{((ToolTip)copy.ToolTip).Content=Text("预览");};

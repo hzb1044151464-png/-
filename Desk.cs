@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Runtime.InteropServices;
 using System.Windows.Shell;
 using System.Windows.Media.Animation;
@@ -22,6 +22,8 @@ public class Entry {
  public string Name="",Target="",Date="",Due="",Details="";
  public int Kind;
  public bool Done;
+ public string StartAt="",EndAt="",Period="";
+ public int Percent;
  public NoteData Note;
  public string SourceNote;
 }
@@ -75,26 +77,34 @@ partial class Desk : Window {
  Tween(scale,ScaleTransform.ScaleYProperty,down?.865:over?1.055:1,ms,release);
  Tween(shift,TranslateTransform.YProperty,down?1:over?-Math.Min(1.5,b.ActualHeight*.025):0,ms,release);
  }
- static Border Btn(UIElement el,Action fn,string bg="Transparent",double x=8,double y=7,string tip=null){
+ static Border Btn(UIElement el,Action fn,string bg="Transparent",double x=8,double y=7,string tip=null,bool liftOnly=false){
  var b=Box(el,bg,0,24);b.Padding=T(x,y);b.Cursor=Cursors.Hand;b.ToolTip=tip;
  var group=new TransformGroup();group.Children.Add(new ScaleTransform());group.Children.Add(new TranslateTransform());b.RenderTransformOrigin=new Point(.5,.5);b.RenderTransform=group;
  var fill=new SolidColorBrush(((SolidColorBrush)B(bg)).Color);b.Background=fill;
  bool dark=bg==blue||bg==danger,pressed=false;
  Color hot=((SolidColorBrush)B(bg==danger?"#A2313D":dark?"#29562E":"#BCE9B8")).Color;
  Color idle=bg=="Transparent"?Color.FromArgb(0,hot.R,hot.G,hot.B):fill.Color;
+ // Wide clipboard rows lift their contents only. Keep the pointer target and action column fixed.
+ var lift=liftOnly?new TranslateTransform():null;
+ if(liftOnly)el.RenderTransform=lift;
+ Action<int> pose=state=>{
+ if(!liftOnly){Pose(b,state);return;}
+ Tween(lift,TranslateTransform.YProperty,state==2?1:state==0?0:-2,state==2?85:state==3?330:190,state==3);};
  Action<bool> hover=over=>{
+ if(!liftOnly){
  var start=fill.Color;fill.BeginAnimation(SolidColorBrush.ColorProperty,null);fill.Color=over?hot:idle;
  if(Motion)fill.BeginAnimation(SolidColorBrush.ColorProperty,new ColorAnimation(start,fill.Color,Ms(over?165:235)){FillBehavior=FillBehavior.Stop});
- if(!pressed)Pose(b,over?1:0);};
+ }
+ if(!pressed)pose(over?1:0);};
  b.MouseEnter+=delegate{hover(true);};b.MouseLeave+=delegate{hover(false);};
  b.MouseLeftButtonDown+=delegate(object sender,MouseButtonEventArgs e){
  e.Handled=true;pressed=b.CaptureMouse();if(!pressed)return;
- Ripple(b,e.GetPosition(b),dark);Pose(b,2);};
- b.LostMouseCapture+=delegate{if(pressed){pressed=false;Pose(b,0);}};
+ Ripple(b,e.GetPosition(b),dark);pose(2);};
+ b.LostMouseCapture+=delegate{if(pressed){pressed=false;pose(0);}};
  b.MouseLeftButtonUp+=delegate(object sender,MouseButtonEventArgs e){
  if(!pressed)return;e.Handled=true;pressed=false;
  var point=e.GetPosition(b);bool inside=new Rect(b.RenderSize).Contains(point);
- b.ReleaseMouseCapture();Pose(b,inside?3:0);if(inside)fn();};
+ b.ReleaseMouseCapture();pose(inside?3:0);if(inside)fn();};
  return b;}
  static Border Primary(string name,Action act){var s=Stack(true);Add(s,Icon("E710",14,white));Add(s,Text("  "+name,14,white,true));return Btn(s,act,blue,16,11);}
  static TextBox Input(string value){return new TextBox{FontFamily=new FontFamily("Microsoft YaHei"),Text=value,Padding=T(10,9),VerticalContentAlignment=V.Center,BorderBrush=B("#D8E2D1"),Foreground=B(ink),FontSize=14};}
@@ -124,9 +134,10 @@ partial class Desk : Window {
  public Desk(string path){
  Language=System.Windows.Markup.XmlLanguage.GetLanguage("zh-CN");file=path;Title="晴序  ·  个人效率工作台";Width=Math.Min(1160,SystemParameters.WorkArea.Width);Height=Math.Min(820,SystemParameters.WorkArea.Height);MinWidth=960;MinHeight=660;
  WindowStartupLocation=WindowStartupLocation.CenterScreen;Background=B("#F8FBF2");FontFamily=new FontFamily("Microsoft YaHei");UseLayoutRounding=true;
- Load();InitClips();Draw();EnableDrops();
+ finishTimer.Tick+=delegate{FinishSort();};
+ Load();InitClips();InitWeather();Draw();EnableDrops();
  var timer=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromMinutes(1)};var today=DateTime.Today;
- timer.Tick+=delegate{if(today!=DateTime.Today){if(day==today)day=DateTime.Today;today=DateTime.Today;Draw();}};timer.Start();
+ timer.Tick+=delegate{if(today!=DateTime.Today){if(day==today)day=DateTime.Today;today=DateTime.Today;Draw();}else if(page==1&&IsVisible&&!finishTimer.IsEnabled)Draw();else if(page==0)UpdateWeather();};timer.Start();
  }
  void Go(int i){page=i;filter=0;Draw();}
  readonly Grid stage=new Grid{ClipToBounds=true};
@@ -210,6 +221,7 @@ partial class Desk : Window {
  var top=Row(pageHeader,controls);top.Height=80;DockPanel.SetDock(top,Dock.Top);
  var section=new DockPanel();section.Children.Add(top);section.Children.Add(stage);
  var pane=Box(section,"#F8FBF2",0,0);
+ pane.Background=FrostBackground();
  pane.CornerRadius=new CornerRadius(26,0,0,26);
  var layout=Row(Box(nav,"#ECEFE5",12,0),pane,84);
  layout.Background=B("#ECEFE5");Chrome(this,Surface(layout),true);
@@ -256,15 +268,16 @@ partial class Desk : Window {
  }
 
  void Draw(){
+ BeginView();
  if(Content==null)Setup();
  var body=Stack();var header=Stack();Add(header,Text(page==0?"晴序":titles[page],24,ink,true));
- string[] desc={"","按日期查看和管理所有任务","选择日期，安排当天的任务","拖入 .exe 或 .lnk 添加软件，右键编辑或移除","点击图标访问网站，右键编辑或移除","点击便签在桌面打开，编辑后自动保存",pickerBound?"Alt + V 快速粘贴，悬停预览内容":"Alt + V 不可用，可从托盘打开浮窗"};
+ string[] desc={"","按计划周期管理任务，点击日期查看当天安排","选择日期，安排当天的任务","拖入 .exe 或 .lnk 添加软件，右键编辑或移除","点击图标访问网站，右键编辑或移除","点击便签在桌面打开，编辑后自动保存",pickerBound?"Alt + V 快速粘贴，悬停预览内容":"Alt + V 不可用，可从托盘打开浮窗"};
  if(page!=0)Add(header,Text(desc[page],13,muted),5);
  var action=page==6?ClipHeader():page==5?Primary("新建便签",NewNote):Primary(page<3?"新建待办":page==3?"添加软件":"添加网站",()=>Edit(page<3?1:page,null));action.VerticalAlignment=V.Center;
  if(page==0){
  var stats=Stack(true);int n=data.Count(x=>OnDay(x,key)&&!x.Done),m=data.Count(x=>OnDay(x,key)&&x.Done);
- Add(stats,Text("  待完成   ",13,muted));Add(stats,Text(n.ToString(),20,ink,true));Add(stats,Text("     ✦     ",15,blue));Add(stats,Text("已完成   ",13,muted));Add(stats,Text(m.ToString()+"  ",20,ink,true));
- var pill=Box(stats,"#E6EADF",0,26);pill.Padding=T(14,7);pageHeader.Child=Row(header,pill);
+ Add(stats,Text("  待完成   ",13,muted));Add(stats,CountText("pending",n.ToString(),20,ink,true));Add(stats,Text("     ✦     ",15,blue));Add(stats,Text("已完成   ",13,muted));Add(stats,CountText("done",m.ToString()+"  ",20,ink,true));
+ var pill=Frost(stats,"#D5E9D7",0,26);pill.Padding=T(14,7);pageHeader.Child=Row(header,pill);
  }else {WindowChrome.SetIsHitTestVisibleInChrome(action,true);pageHeader.Child=Row(header,action);}
  if(page==6){ShowCenter();return;}center=null;
  if(page==0||page==2){
@@ -273,22 +286,23 @@ partial class Desk : Window {
  else{Add(left,CalendarBox());Add(left,Progress(),16);Add(right,Tasks(false));}
  var main=Row(left,right);main.ColumnDefinitions[1].Width=new GridLength(page==0?0.83:0.9,GridUnitType.Star);left.Margin=new Thickness(0,0,14,0);Add(body,main);
  if(page==0){var apps=Links(3);apps.Margin=new Thickness(0,0,14,0);var pair=Row(apps,Links(4));pair.ColumnDefinitions[1].Width=new GridLength(0.83,GridUnitType.Star);Add(body,pair,14);}
- }else Add(body,page==1?Tasks(true):page==5?NotesBoard():Links(page),4);
+ }else Add(body,page==1?Planning():page==5?NotesBoard():Links(page),4);
  var scroll=new ScrollViewer{Content=body,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Padding=new Thickness(30,1,30,22)};
  Present(scroll);
  }
  Border Banner(){
- var s=Stack();Add(s,Text(day==DateTime.Today?"我的一天":"日程计划",30,white,true));Add(s,Text(day.ToString("yyyy年M月d日  ·  dddd",new System.Globalization.CultureInfo("zh-CN")),14,"#EDF5E9"),5);
+ var s=Stack();var heading=Text(day==DateTime.Today?"我的一天":"日程计划",30,white,true);
+ if(day==DateTime.Today)Add(s,Row(heading,WeatherChip(),122));else Add(s,heading);Add(s,Text(day.ToString("yyyy年M月d日  ·  dddd",new System.Globalization.CultureInfo("zh-CN")),14,"#EDF5E9"),5);
  var c=Btn(Text(" ＋  新建待办 ",14,blue,true),()=>Edit(1,null),white,13,9);c.HorizontalAlignment=H.Left;Add(s,c,19);
- var flower=new Grid{Width=94,Height=94,VerticalAlignment=V.Center,Margin=T(12,0)};
- for(int i=0;i<4;i++)flower.Children.Add(new Ellipse{Width=55,Height=55,HorizontalAlignment=i%2==0?H.Left:H.Right,VerticalAlignment=i<2?V.Top:V.Bottom,Fill=B("#B9F0B1")});
- flower.Children.Add(Icon("E76E",39,"#214E27"));
- var hero=Box(Row(s,flower),blue,23);hero.CornerRadius=new CornerRadius(28,68,28,28);return hero;
+ var buddy=new Image{Source=Avatar,Width=94,Height=94,VerticalAlignment=V.Center,Margin=T(5,0),ToolTip="晴宝"};
+ RenderOptions.SetBitmapScalingMode(buddy,BitmapScalingMode.HighQuality);
+ var hero=Box(Row(s,buddy),blue,22,28,"#DDFFFFFF");hero.CornerRadius=new CornerRadius(28,68,28,28);
+ hero.Background=new LinearGradientBrush(Color.FromRgb(48,96,62),Color.FromRgb(76,135,105),26);return hero;
  }
  Border Progress(){
  var list=data.Where(x=>OnDay(x,key)).ToList();int n=list.Count(x=>x.Done);
- var s=Stack();Add(s,Row(Text("完成进度",15,ink,true),Text(n+" / "+list.Count,15,blue,true)));
- var bar=Box(null,"#F8FBF2",0,5);bar.Height=8;var fill=Box(null,blue,0,5);fill.HorizontalAlignment=H.Left;bar.Child=fill;bar.SizeChanged+=delegate{fill.Width=bar.ActualWidth*n/Math.Max(1,list.Count);};Add(s,bar,16);return Box(s,sky,21,26);
+ var s=Stack();Add(s,Row(Text("完成进度",15,ink,true),CountText("day",n+" / "+list.Count,15,blue,true)));
+ var bar=Box(null,"#F8FBF2",0,5);bar.Height=8;var fill=Box(null,blue,0,5);fill.HorizontalAlignment=H.Left;bar.Child=fill;FillProgress(fill,"daily-bar",n/(double)Math.Max(1,list.Count));Add(s,bar,16);return Frost(s,sky,21,26);
  }
  Border CalendarBox(){
  var s=Stack();var tools=Stack(true);
@@ -304,13 +318,20 @@ partial class Desk : Window {
  var stamp=date.ToString("yyyy-MM-dd");
  var items=data.Where(x=>x.Date==stamp).ToList();int dueCount=data.Count(x=>x.Due==stamp);
  var marks=Stack(true);marks.HorizontalAlignment=H.Center;marks.VerticalAlignment=V.Bottom;marks.Margin=new Thickness(0,0,0,3);
- var g=new Grid();var t=Text(date.Day.ToString(),15,sel?white:now?blue:date.Month==day.Month?ink:"#9CA697",sel||now);t.HorizontalAlignment=H.Center;g.Children.Add(t);
+ string hint;string holiday=Holiday(date,out hint);
+ var g=new Grid();var t=Text(date.Day.ToString(),holiday==""?15:14,sel?white:now?blue:date.Month==day.Month?ink:"#9CA697",sel||now);t.HorizontalAlignment=H.Center;g.Children.Add(t);
+ if(holiday!=""){
+    t.Margin=new Thickness(0,0,0,18);
+    var note=Text(holiday,10,sel?white:holiday=="班"?"#80581E":"#AF4148",true);
+    note.HorizontalAlignment=H.Center;note.Margin=new Thickness(0,10,0,0);
+    g.Children.Add(note);
+ }else t.Margin=new Thickness(0,0,0,4);
  if(items.Count>0)marks.Children.Add(Dot(items.All(x=>x.Done)?(sel?"#7FF9BF":"#27B097"):(sel?"#90DFFF":"#17859A")));
  if(dueCount>0)marks.Children.Add(Dot(sel?"#FF8290":red));g.Children.Add(marks);
- var b=Btn(g,()=>{day=date;Draw();},sel?blue:now?sky:"Transparent",0,0,items.Count+" 项计划 · "+dueCount+" 项截止");b.Height=page==2?56:40;b.Margin=new Thickness(2);grid.Children.Add(b);
+ var b=Btn(g,()=>{day=date;if(page==1)Go(2);else Draw();},sel?blue:now?sky:holiday=="班"?"#55F4DFAF":holiday!=""?"#66FFE4DF":"Transparent",0,0,(hint==""?"":hint+"\n")+items.Count+" 项计划"+(dueCount==0?"":" · "+dueCount+" 项截止"));b.Height=page==2?56:42;b.Margin=new Thickness(page==1?0:2,1, page==1?0:2,1);grid.Children.Add(b);
  }
  Add(s,grid,10);var legend=Stack(true);Add(legend,Text("●",12,"#17859A"));Add(legend,Text("  待完成      ",12,muted));Add(legend,Text("●",12,"#27B097"));Add(legend,Text("  已完成",12,muted));Add(legend,Text("      ●",12,red));Add(legend,Text("  截止",12,muted));Add(s,legend,12);
- return Box(s,"#ECEFE5",21,27);
+ return Frost(s,"#E4F1EC",page==1?15:21,27);
  }
 
  [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]
@@ -356,7 +377,7 @@ partial class Desk : Window {
  b.MouseRightButtonUp+=delegate{Edit(kind,item);};grid.Children.Add(b);
  }
  var plus=Stack();var plusIcon=Box(Icon("E710",18,ink),"#99FFFFFF",0,20);plusIcon.Width=plusIcon.Height=38;Add(plus,plusIcon);var hint=Text("添加",13,muted);hint.HorizontalAlignment=H.Center;Add(plus,hint,8);grid.Children.Add(Btn(plus,()=>Edit(kind,null)));
- Add(s,grid,15);return Box(s,app?sky:"#BDEDF0",22,28);
+ Add(s,grid,15);return Frost(s,app?"#B2DFA9":"#9DE3EA",22,28);
  }
  static bool Valid(string path,bool app){
  if(app)return path.Length>3&&char.IsLetter(path[0])&&path[1]==':'&&path[2]=='\\'&&File.Exists(path)&&new[]{".exe",".lnk"}.Contains(P.GetExtension(path).ToLowerInvariant());
@@ -379,22 +400,22 @@ partial class Desk : Window {
  var b=Box(g,white,12,15,line);
  box.GotKeyboardFocus+=delegate{b.BorderBrush=B("#7CAC73");};box.LostKeyboardFocus+=delegate{b.BorderBrush=B(line);};return b;
  }
- static StackPanel DateField(DatePicker picker,bool optional){
- var s=Stack();var heading=Stack(true);Add(heading,Dot(optional?red:"#17859A"));Add(heading,Text(optional?"  截止日期":"  计划日期",14,ink,true));
+ static StackPanel DateField(DatePicker picker,bool optional,TextBox time){
+ var s=Stack();var heading=Stack(true);Add(heading,Dot(optional?red:"#17859A"));Add(heading,Text(optional?"  截止时间":"  开始时间",14,ink,true));
  if(optional)Add(heading,Text("  可选",12,muted));
- var clear=Btn(Text("清除",12,blue),()=>{picker.SelectedDate=null;picker.Text="";},"Transparent",6,4);
+ var clear=Btn(Text("清除",12,blue),()=>{picker.SelectedDate=null;picker.Text="";time.Clear();},"Transparent",6,4);
  Action update=()=>clear.Visibility=optional&&picker.SelectedDate.HasValue?Visibility.Visible:Visibility.Hidden;
- update();picker.SelectedDateChanged+=delegate{update();};
+ update();picker.SelectedDateChanged+=delegate{if(!picker.SelectedDate.HasValue)time.Clear();update();};
  Add(s,Row(heading,clear));
  picker.Language=System.Windows.Markup.XmlLanguage.GetLanguage("zh-CN");picker.BorderThickness=new Thickness(0);picker.Background=Brushes.Transparent;picker.Padding=T(2,3);picker.FontSize=15;
- var holder=Box(picker,white,8,14,line);Add(s,holder,5);return s;
+ var holder=Box(picker,white,8,14,line);Add(s,Row(holder,TimeField(time)),5);return s;
  }
  Border Tasks(bool all){
- var s=Stack();var list=data.Where(x=>x.Kind==1&&(all||OnDay(x,key))).OrderBy(x=>x.Done).ThenBy(x=>x.Date).ToList();
+ var s=Stack();var list=data.Where(x=>x.Kind==1&&(all||OnDay(x,key))).OrderBy(x=>x.Done).ThenBy(x=>Moment(x,false)).ToList();
  var tools=Stack(true);int j=0;foreach(var name in new[]{"全部","未完成","已完成"}){int v=j++;Add(tools,Btn(Text(name,13,v==filter?blue:muted),()=>{filter=v;Draw();},v==filter?sky:"Transparent",8,5));}
  Add(s,Row(Text(all?"待办清单":day==DateTime.Today?"今日待办":day.ToString("M月d日")+" 待办",18,ink,true),tools));
  if(!all){
- var input=Input("");var hint=Text("输入标题，回车快速添加",14,muted);hint.Margin=T(12,0);hint.IsHitTestVisible=false;input.TextChanged+=delegate{hint.Visibility=input.Text.Length==0?Visibility.Visible:Visibility.Collapsed;};
+ var input=quickInput=Input("");var hint=Text("输入标题，回车快速添加",14,muted);hint.Margin=T(12,0);hint.IsHitTestVisible=false;input.TextChanged+=delegate{hint.Visibility=input.Text.Length==0?Visibility.Visible:Visibility.Collapsed;};
  input.Padding=T(16,9);hint.Margin=T(16,0);var panel=new Grid();panel.Children.Add(input);panel.Children.Add(hint);
  Action commit=()=>{if(input.Text.Trim()=="")return;data.Add(new Entry{Name=input.Text.Trim(),Kind=1,Date=key});filter=0;Refresh();};
  input.KeyDown+=delegate(object o,KeyEventArgs e){if(e.Key==Key.Enter)commit();};var plus=Btn(Icon("E710",16,white),()=>Edit(1,null,input.Text),blue,12,10,"填写具体内容和截止日期");plus.Margin=new Thickness(8,0,0,0);
@@ -402,23 +423,20 @@ partial class Desk : Window {
  int count=0;
  foreach(var item in list.Where(x=>filter==0||x.Done==(filter==2))){
  count++;
- var check=Btn(Icon(item.Done?"E73A":"E739",18,item.Done?blue:muted),()=>{item.Done=!item.Done;Refresh();},"Transparent",6,9,"切换完成状态");
- var name=Text(item.Name,15,item.Done?muted:ink,true);if(item.Done)name.TextDecorations=TextDecorations.Strikethrough;
+ Grid name;var check=TaskCheck(item,15,out name);
  var info=Stack();Add(info,name);
  if(!string.IsNullOrWhiteSpace(item.Details))Add(info,Text(item.Details.Replace("\r","").Replace("\n","  "),13,muted),4);
- if(item.Due!=""){
- bool late=!item.Done&&string.CompareOrdinal(item.Due,DateTime.Today.ToString("yyyy-MM-dd"))<0;
- var dates=Stack(true);Add(dates,Dot(red));Add(dates,Text("  "+(late?"已逾期 · ":item.Due==key?"当日截止 · ":"截止 ")+item.Due,12,item.Done?muted:"#B53344"));
- if(!all&&item.Date!=key)Add(dates,Text("    计划 "+item.Date,12,muted));Add(info,dates,6);}
+ Add(info,Text((LongPlan(item)?"长期计划":"短期计划")+"  ·  "+StateText(item),12,StateText(item)=="已逾期"?danger:muted,true),5);
+ Add(info,Schedule(item),6);
  var edit=Btn(info,()=>Edit(1,item),"Transparent",6,7,"编辑待办");
  var end=Stack(true);if(all)Add(end,Btn(Text(item.Date,13,blue),()=>{day=DateTime.Parse(item.Date);Go(2);},sky));
  var source=data.FirstOrDefault(x=>x.Note!=null&&x.Note.Id==item.SourceNote);
  if(source!=null)Add(end,Btn(Icon("E70B",16,blue),()=>ShowNote(source),sky,8,7,"查看原便签和图片"));
  Add(end,Btn(Icon("E70F",14,muted),()=>Edit(1,item),"Transparent",8,7,"编辑或删除"));
- check.VerticalAlignment=V.Center;end.VerticalAlignment=V.Center;Add(s,Box(Row(Row(check,edit,34),end),white,6,17),9);
+ check.VerticalAlignment=V.Center;end.VerticalAlignment=V.Center;Add(s,Frost(Row(Row(check,edit,34),end),white,6,17),9);
  }
  if(count==0){var empty=Stack();Add(empty,Icon("E9D5",27,"#709467"));var t=Text(filter==0?(all?"还没有待办":"这一天还没有安排"):"没有符合条件的待办",13,muted);t.HorizontalAlignment=H.Center;Add(empty,t,9);Add(s,empty,24);}
- var result=Box(s,"#EFF3EA",22,27);result.MinHeight=all?300:234;return result;
+ var result=Frost(s,"#E4F0DD",22,27);result.MinHeight=all?300:234;return result;
  }
  const string danger="#BE414C";
  static bool ConfirmRemoval(Window owner,string title,string name,string message,string verb="删除"){
@@ -459,18 +477,23 @@ partial class Desk : Window {
     };
     return d.ShowDialog()==true;
  }
- void Edit(int kind,Entry old,string seed=""){
+ void Edit(int kind,Entry old,string seed="",int category=0){
  bool app=kind==3,task=kind==1;
- var w=new Window{Owner=IsVisible?this:null,Title=(old==null?"添加":"编辑")+(app?"软件":task?"待办":"网站"),Width=task?552:465,SizeToContent=SizeToContent.Height,ResizeMode=ResizeMode.NoResize,WindowStartupLocation=WindowStartupLocation.CenterOwner,FontFamily=FontFamily};
+ var w=new Window{Owner=IsVisible?this:null,Title=(old==null?"添加":"编辑")+(app?"软件":task?"待办":"网站"),Width=task?608:465,SizeToContent=SizeToContent.Height,ResizeMode=ResizeMode.NoResize,WindowStartupLocation=WindowStartupLocation.CenterOwner,FontFamily=FontFamily};
  var s=Stack();Add(s,Row(Text(w.Title,21,ink,true),WindowKey("E8BB","关闭",w.Close)));var name=Input(old==null?seed:old.Name);var target=Input(old==null?"":old.Target);
  var date=new DatePicker{SelectedDate=old!=null&&task?DateTime.Parse(old.Date):day,FontSize=15,Padding=T(8,6)};
  var due=new DatePicker{SelectedDate=old!=null&&old.Due!=""?(DateTime?)DateTime.Parse(old.Due):null};
  var details=Input(old==null?"":old.Details);
+ var start=Input(old==null?"":old.StartAt);var finish=Input(old==null?"":old.EndAt);
+ var options=new RadioButton[3];
+ if(old!=null)category=old.Period=="long"?2:old.Period=="short"?1:0;
  if(task){
- Add(s,Text("主标题",14,ink,true),18);Add(s,Field(name,"给待办起个标题",false),8);
- Add(s,Text("具体内容",14,ink,true),16);Add(s,Field(details,"补充步骤、备注或相关链接…",true),8);
- var plan=DateField(date,false);plan.Margin=new Thickness(0,0,14,0);
- var dates=Row(plan,DateField(due,true));dates.ColumnDefinitions[1].Width=new GridLength(1,GridUnitType.Star);Add(s,dates,16);
+ Add(s,PeriodChoice(options,category),12);
+ Add(s,Text("自动分类按自然日计算，含首尾超过 7 天归长期，未设截止默认短期。",12,muted),6);
+ Add(s,Text("主标题",14,ink,true),12);Add(s,Field(name,"给待办起个标题",false),8);
+ Add(s,Text("具体内容",14,ink,true),16);Add(s,Field(details,"补充步骤、备注或相关链接…",true),8);details.Height=76;
+ var plan=DateField(date,false,start);plan.Margin=new Thickness(0,0,14,0);
+ var dates=Row(plan,DateField(due,true,finish));dates.ColumnDefinitions[1].Width=new GridLength(1,GridUnitType.Star);Add(s,dates,14);Add(s,Text("按 24 小时制填写，如 09:30。留空时按日期安排。",12,muted),7);
  }else{
  Add(s,Text("显示名称",13,muted),20);Add(s,name,6);
  Add(s,Text(app?"启动路径（本机 .exe 或受信任的 .lnk）":"网站地址（HTTP / HTTPS）",13,muted),16);
@@ -482,11 +505,13 @@ partial class Desk : Window {
  string path=target.Text.Trim().Trim('"');if(kind==4&&!path.Contains("://"))path="https://"+path;
  if(!task&&!Valid(path,app)){err.Text=app?"请选择存在的本机程序或快捷方式":"请输入有效的网站地址";return;}
  if(!task&&name.Text.Trim()=="")name.Text=app?P.GetFileNameWithoutExtension(path):new Uri(path).Host;
- if(task){name.Focus();if(name.Text.Trim()==""){err.Text="请填写主标题";return;}
+ string begin="",end="";if(task){name.Focus();if(name.Text.Trim()==""){err.Text="请填写主标题";return;}
  if(!date.SelectedDate.HasValue){err.Text="请选择计划日期";return;}
- if(due.SelectedDate<date.SelectedDate){err.Text="截止日期不能早于计划日期";return;}}
+ if(!ReadTime(start,out begin)||!ReadTime(finish,out end)){err.Text="请填写有效时间，例如 09:30";return;}
+ if(!due.SelectedDate.HasValue&&end!=""){err.Text="填写截止时分后，请选择截止日期";return;}
+ if(due.SelectedDate<date.SelectedDate||(date.SelectedDate==due.SelectedDate&&end!=""&&string.CompareOrdinal(begin,end)>0)){err.Text="截止时间不能早于开始时间";return;}}
  var item=old??new Entry();item.Kind=kind;item.Name=name.Text.Trim();
- if(task){string d=date.SelectedDate.Value.ToString("yyyy-MM-dd");item.Date=d;item.Details=details.Text.Trim();item.Due=due.SelectedDate.HasValue?due.SelectedDate.Value.ToString("yyyy-MM-dd"):"";if(!OnDay(item,key))day=date.SelectedDate.Value;filter=0;}else item.Target=path;
+ if(task){string d=date.SelectedDate.Value.ToString("yyyy-MM-dd");item.Date=d;item.StartAt=begin;item.EndAt=end;item.Period=options[2].IsChecked==true?"long":options[1].IsChecked==true?"short":"";item.Details=details.Text.Trim();item.Due=due.SelectedDate.HasValue?due.SelectedDate.Value.ToString("yyyy-MM-dd"):"";if(page==1||!OnDay(item,key))day=date.SelectedDate.Value;filter=0;}else item.Target=path;
  if(old==null)data.Insert(0,item);w.Close();Refresh();};
  var buttons=Stack(true);Add(buttons,Btn(Text("取消",14,muted),()=>w.Close(),"Transparent",18,10));Add(buttons,Btn(Text("保存",14,white,true),ok,blue,22,10));
  var remove=Btn(Text(task?"删除待办":"移除入口",13,danger),()=>{
